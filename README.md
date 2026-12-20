@@ -5,7 +5,9 @@ Generador de **QR dinámicos con rastreo** para campañas de marketing.
 El QR apunta a una URL intermedia propia (`/s/<id>`) que registra cada escaneo
 —fecha/hora, IP, ubicación aproximada por IP, dispositivo, sistema operativo,
 navegador, idioma, parámetros `utm` y, con consentimiento, GPS preciso— y luego
-redirige al destino. Incluye tablero web y exportación a CSV.
+redirige al destino. Incluye tablero web, **panel de estadísticas** (gráficos de
+escaneos por día, dispositivo, SO, navegador, ciudades y mapa de ubicaciones) y
+exportación a CSV. El panel está en la ruta `/panel`.
 
 ## Correr localmente
 ```bash
