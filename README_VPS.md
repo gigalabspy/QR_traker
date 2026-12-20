@@ -70,6 +70,9 @@ After=network.target
 User=TU_USUARIO
 WorkingDirectory=/opt/qrtracker
 Environment=QR_DB=/var/lib/qrtracker/qr_tracker.db
+Environment=QR_USER=tu_usuario_panel
+Environment=QR_PASS=una_contrasena_fuerte
+Environment=QR_SECRET=pega_aqui_un_texto_largo_y_aleatorio
 ExecStart=/opt/qrtracker/venv/bin/gunicorn qr_tracker:app --bind 127.0.0.1:8000 --workers 2
 Restart=always
 
@@ -82,6 +85,14 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now qrtracker
 sudo systemctl status qrtracker      # debe decir "active (running)"
 ```
+
+**Acceso al panel (importante):**
+- `QR_USER` y `QR_PASS` son el usuario y contraseña para entrar al panel. Cámbialos
+  por unos tuyos y fuertes; si no los defines, quedan en `admin` / `admin` (inseguro).
+- `QR_SECRET` firma las sesiones. Genera uno con `openssl rand -hex 32` y pégalo.
+  Si no lo defines, cada reinicio cierra todas las sesiones abiertas.
+- Las rutas de escaneo (`/s/...`) quedan abiertas al público, como debe ser; solo
+  el panel y la administración piden login.
 
 ## 6) Nginx (puerta de entrada desde internet)
 ```bash

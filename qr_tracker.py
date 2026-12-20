@@ -28,8 +28,11 @@ IMPORTANTE para campanas reales:
 """
 
 import csv
+import functools
+import hmac
 import io
 import os
+import secrets
 import sqlite3
 import string
 import random
@@ -38,7 +41,7 @@ from datetime import datetime, timezone
 import qrcode
 import requests
 from flask import (Flask, request, redirect, render_template_string,
-                   send_file, Response, url_for)
+                   send_file, Response, url_for, session)
 
 # ------------------------------------------------------------------ config
 # La direccion publica se detecta sola segun desde donde se abra la app, asi no
@@ -50,6 +53,24 @@ DB = os.environ.get(
     "QR_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "qr_tracker.db"))
 
 app = Flask(__name__)
+
+# ------------------------------------------------------------------ autenticacion
+# Clave para firmar las sesiones. En produccion define QR_SECRET (cualquier texto
+# largo y aleatorio); si no, se genera una temporal y los logins se pierden al
+# reiniciar. Usuario y contrasena del panel: variables QR_USER y QR_PASS.
+app.secret_key = os.environ.get("QR_SECRET") or secrets.token_hex(16)
+ADMIN_USER = os.environ.get("QR_USER", "admin")
+ADMIN_PASS = os.environ.get("QR_PASS", "admin")
+
+
+def login_required(f):
+    """Protege una ruta: si no hay sesion iniciada, manda al login."""
+    @functools.wraps(f)
+    def envoltura(*a, **k):
+        if not session.get("auth"):
+            return redirect(url_for("login", next=request.path))
+        return f(*a, **k)
+    return envoltura
 
 
 def base_url():
@@ -132,7 +153,8 @@ PAGE = """<!doctype html><meta charset=utf-8>
  a.btn{display:inline-block;background:#2a6df4;color:#fff;padding:8px 12px;border-radius:6px;text-decoration:none}
 </style>
 <h1>QR Tracker · campañas</h1>
-<p><a class=btn href="{{ url_for('panel') }}">📊 Ver panel de estadísticas</a></p>
+<p><a class=btn href="{{ url_for('panel') }}">📊 Ver panel de estadísticas</a>
+ &nbsp;<a class=muted href="{{ url_for('logout') }}">Salir</a></p>
 <form method=post action="{{ url_for('crear') }}" class=card>
  <b>Nueva campaña</b><br>
  <input type=text name=nombre placeholder="Nombre (ej: Volante feria noviembre)" required>
@@ -212,7 +234,7 @@ PANEL = """<!doctype html><html lang=es><meta charset=utf-8>
 </style>
 <div class=top>
  <h1>📊 Panel de estadísticas</h1>
- <a class=back href="/">← Volver a campañas</a>
+ <span><a class=back href="/">← Volver a campañas</a> &nbsp; <a class=back href="/logout">Salir</a></span>
 </div>
 <p>
  Campaña:
@@ -305,7 +327,47 @@ cargar();
 """
 
 
+LOGIN = """<!doctype html><meta charset=utf-8>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<title>Entrar · QR Tracker</title>
+<style>
+ body{font-family:system-ui,Arial;max-width:360px;margin:80px auto;padding:0 16px;color:#1a1a1a}
+ h1{font-size:20px} input{font-size:15px;padding:9px;width:100%;box-sizing:border-box;margin:5px 0}
+ button{font-size:15px;padding:9px 14px;background:#2a6df4;color:#fff;border:0;border-radius:6px;width:100%}
+ .err{color:#c0392b;font-size:14px}
+</style>
+<h1>🔒 QR Tracker</h1>
+<form method=post>
+ <input name=usuario placeholder="Usuario" autofocus required>
+ <input name=clave type=password placeholder="Contraseña" required>
+ <button>Entrar</button>
+ {% if error %}<p class=err>{{ error }}</p>{% endif %}
+</form>
+"""
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    error = ""
+    if request.method == "POST":
+        u = request.form.get("usuario", "")
+        p = request.form.get("clave", "")
+        if hmac.compare_digest(u, ADMIN_USER) and hmac.compare_digest(p, ADMIN_PASS):
+            session["auth"] = True
+            destino = request.args.get("next", "")
+            return redirect(destino if destino.startswith("/") else url_for("home"))
+        error = "Usuario o contraseña incorrectos."
+    return render_template_string(LOGIN, error=error)
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
 @app.route("/")
+@login_required
 def home():
     with db() as c:
         camps = []
@@ -329,6 +391,7 @@ def normalizar_url(u):
 
 
 @app.route("/crear", methods=["POST"])
+@login_required
 def crear():
     cid = nuevo_id()
     with db() as c:
@@ -339,6 +402,7 @@ def crear():
 
 
 @app.route("/qr/<cid>.png")
+@login_required
 def qr_img(cid):
     url = f"{base_url()}/s/{cid}"
     q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=10, border=4)
@@ -382,6 +446,7 @@ def loc(sid):
 
 
 @app.route("/export.csv")
+@login_required
 def export_csv():
     with db() as c:
         rows = c.execute("""SELECT s.*, c.nombre as campana FROM scans s
@@ -399,6 +464,7 @@ def export_csv():
 
 # ------------------------------------------------------------------ panel / estadisticas
 @app.route("/api/stats")
+@login_required
 def api_stats():
     """Datos agregados para el panel. Filtro opcional por campana: ?c=<id>."""
     cfiltro = request.args.get("c", "")
@@ -446,6 +512,7 @@ def api_stats():
 
 
 @app.route("/panel")
+@login_required
 def panel():
     with db() as c:
         camps = c.execute("SELECT id, nombre FROM campaigns ORDER BY creada DESC").fetchall()
