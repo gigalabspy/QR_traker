@@ -95,12 +95,17 @@ def db():
 def init_db():
     with db() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS campaigns(
-            id TEXT PRIMARY KEY, nombre TEXT, destino TEXT, creada TEXT)""")
+            id TEXT PRIMARY KEY, nombre TEXT, destino TEXT, creada TEXT,
+            cliente TEXT DEFAULT '')""")
         c.execute("""CREATE TABLE IF NOT EXISTS scans(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             campaign_id TEXT, ts TEXT, ip TEXT, pais TEXT, ciudad TEXT,
             region TEXT, isp TEXT, dispositivo TEXT, so TEXT, navegador TEXT,
             idioma TEXT, referer TEXT, utm TEXT, lat TEXT, lon TEXT)""")
+        # Migracion: agrega la columna 'cliente' a bases de datos antiguas.
+        cols = [r["name"] for r in c.execute("PRAGMA table_info(campaigns)")]
+        if "cliente" not in cols:
+            c.execute("ALTER TABLE campaigns ADD COLUMN cliente TEXT DEFAULT ''")
 
 
 def nuevo_id(n=6):
@@ -156,12 +161,16 @@ PAGE = """<!doctype html><meta charset=utf-8>
 <p><a class=btn href="{{ url_for('panel') }}">📊 Ver panel de estadísticas</a>
  &nbsp;<a class=muted href="{{ url_for('logout') }}">Salir</a></p>
 <form method=post action="{{ url_for('crear') }}" class=card>
- <b>Nueva campaña</b><br>
- <input type=text name=nombre placeholder="Nombre (ej: Volante feria noviembre)" required>
+ <b>Nuevo QR / campaña</b><br>
+ <input type=text name=cliente placeholder="Cliente (ej: Panadería López)" list=clientes>
+ <datalist id=clientes>{% for cl in clientes %}<option value="{{ cl }}">{% endfor %}</datalist>
+ <input type=text name=nombre placeholder="Nombre de la pieza (ej: Volante feria noviembre)" required>
  <input type=text name=destino placeholder="URL destino (ej: https://cliente.com/promo)" required>
  <button>Crear QR</button>
 </form>
-{% for c in camps %}
+{% for cl, lista in grupos %}
+ <h2>🏢 {{ cl if cl else 'Sin cliente' }}</h2>
+ {% for c in lista %}
  <div class=card>
   <b>{{ c['nombre'] }}</b> &nbsp;<span class=muted>{{ c['creada'][:16] }}</span><br>
   <span class=muted>Destino: {{ c['destino'] }}</span><br>
@@ -172,6 +181,7 @@ PAGE = """<!doctype html><meta charset=utf-8>
    &nbsp; Escaneos: <b>{{ c['n'] }}</b>
   </div>
  </div>
+ {% endfor %}
 {% endfor %}
 <h2>Escaneos recientes <a class=muted href="{{ url_for('export_csv') }}">(exportar CSV)</a></h2>
 <table>
@@ -236,14 +246,26 @@ PANEL = """<!doctype html><html lang=es><meta charset=utf-8>
  <h1>📊 Panel de estadísticas</h1>
  <span><a class=back href="/">← Volver a campañas</a> &nbsp; <a class=back href="/logout">Salir</a></span>
 </div>
-<p>
- Campaña:
- <select id=filtro onchange="cargar()">
-  <option value="">Todas</option>
-  {% for c in camps %}<option value="{{ c['id'] }}">{{ c['nombre'] }}</option>{% endfor %}
- </select>
- &nbsp;<a class=back href="/export.csv">⬇ Exportar CSV</a>
-</p>
+<div class=card style="padding:12px 14px">
+ <label>Cliente
+  <select id=f_cliente onchange="cargar()">
+   <option value="">Todos</option>
+   {% for cl in clientes %}<option value="{{ cl }}">{{ cl }}</option>{% endfor %}
+  </select>
+ </label> &nbsp;
+ <label>Campaña
+  <select id=f_camp onchange="cargar()">
+   <option value="">Todas</option>
+   {% for c in camps %}<option value="{{ c['id'] }}" data-cli="{{ c['cliente'] }}">{{ c['nombre'] }}</option>{% endfor %}
+  </select>
+ </label> &nbsp;
+ <label>Desde <input type=date id=f_desde onchange="cargar()"></label> &nbsp;
+ <label>Hasta <input type=date id=f_hasta onchange="cargar()"></label> &nbsp;
+ <button onclick="limpiar()">Limpiar</button>
+ &nbsp;|&nbsp;
+ <a class=back id=lnk_csv href="/export.csv">⬇ CSV</a> &nbsp;
+ <a class=btn id=lnk_pdf href="/report.pdf" style="padding:6px 10px">📄 Descargar PDF</a>
+</div>
 
 <div class=kpis>
  <div class=kpi><b id=k_total>0</b><span>Escaneos totales</span></div>
@@ -287,9 +309,29 @@ function pintar(id, tipo, d, horizontal){
   });
 }
 
+function queryActual(){
+  const p = new URLSearchParams();
+  const cli = document.getElementById('f_cliente').value;
+  const c = document.getElementById('f_camp').value;
+  const desde = document.getElementById('f_desde').value;
+  const hasta = document.getElementById('f_hasta').value;
+  if (cli) p.set('cliente', cli);
+  if (c) p.set('c', c);
+  if (desde) p.set('desde', desde);
+  if (hasta) p.set('hasta', hasta);
+  return p.toString();
+}
+
+function limpiar(){
+  ['f_cliente','f_camp','f_desde','f_hasta'].forEach(id=>document.getElementById(id).value='');
+  cargar();
+}
+
 async function cargar(){
-  const c = document.getElementById('filtro').value;
-  const r = await fetch('/api/stats' + (c?('?c='+c):''));
+  const q = queryActual();
+  document.getElementById('lnk_pdf').href = '/report.pdf' + (q?('?'+q):'');
+  document.getElementById('lnk_csv').href = '/export.csv' + (q?('?'+q):'');
+  const r = await fetch('/api/stats' + (q?('?'+q):''));
   const s = await r.json();
   document.getElementById('k_total').textContent = s.total;
   document.getElementById('k_gps').textContent = s.con_gps;
@@ -371,14 +413,24 @@ def logout():
 def home():
     with db() as c:
         camps = []
-        for row in c.execute("SELECT * FROM campaigns ORDER BY creada DESC"):
+        for row in c.execute("SELECT * FROM campaigns ORDER BY cliente, creada DESC"):
             n = c.execute("SELECT COUNT(*) FROM scans WHERE campaign_id=?",
                           (row["id"],)).fetchone()[0]
             d = dict(row); d["n"] = n; camps.append(d)
         scans = c.execute("""SELECT s.*, c.nombre FROM scans s
                              LEFT JOIN campaigns c ON c.id=s.campaign_id
                              ORDER BY s.id DESC LIMIT 200""").fetchall()
-    return render_template_string(PAGE, camps=camps, scans=scans, base=base_url())
+    # agrupar campanas por cliente, manteniendo el orden
+    grupos = []
+    for d in camps:
+        cl = d.get("cliente") or ""
+        if grupos and grupos[-1][0] == cl:
+            grupos[-1][1].append(d)
+        else:
+            grupos.append((cl, [d]))
+    clientes = sorted({(d.get("cliente") or "") for d in camps if d.get("cliente")})
+    return render_template_string(PAGE, grupos=grupos, clientes=clientes,
+                                  scans=scans, base=base_url())
 
 
 def normalizar_url(u):
@@ -395,9 +447,10 @@ def normalizar_url(u):
 def crear():
     cid = nuevo_id()
     with db() as c:
-        c.execute("INSERT INTO campaigns VALUES(?,?,?,?)",
+        c.execute("INSERT INTO campaigns(id,nombre,destino,creada,cliente) VALUES(?,?,?,?,?)",
                   (cid, request.form["nombre"], normalizar_url(request.form["destino"]),
-                   datetime.now(timezone.utc).isoformat()))
+                   datetime.now(timezone.utc).isoformat(),
+                   request.form.get("cliente", "").strip()))
     return redirect(url_for("home"))
 
 
@@ -445,13 +498,73 @@ def loc(sid):
     return "ok"
 
 
+def filtro_scans():
+    """Arma el WHERE para la tabla scans segun la query: c (campana), cliente,
+    desde y hasta (fechas AAAA-MM-DD). Devuelve (where_sql, lista_de_args)."""
+    cond, args = [], []
+    c = request.args.get("c", "").strip()
+    cliente = request.args.get("cliente", "").strip()
+    desde = request.args.get("desde", "").strip()
+    hasta = request.args.get("hasta", "").strip()
+    if c:
+        cond.append("campaign_id = ?"); args.append(c)
+    if cliente:
+        cond.append("campaign_id IN (SELECT id FROM campaigns WHERE cliente = ?)")
+        args.append(cliente)
+    if desde:
+        cond.append("substr(ts,1,10) >= ?"); args.append(desde)
+    if hasta:
+        cond.append("substr(ts,1,10) <= ?"); args.append(hasta)
+    where = ("WHERE " + " AND ".join(cond)) if cond else ""
+    return where, args
+
+
+def calcular_stats(where, args):
+    """Datos agregados de scans con el filtro ya armado."""
+    with db() as c:
+        def agrupar(col, limite=""):
+            return c.execute(
+                f"SELECT COALESCE(NULLIF({col},''),'(desconocido)') k, COUNT(*) n "
+                f"FROM scans {where} GROUP BY k ORDER BY n DESC {limite}", args).fetchall()
+
+        por_dia = c.execute(
+            f"SELECT substr(ts,1,10) d, COUNT(*) n FROM scans {where} "
+            f"GROUP BY d ORDER BY d", args).fetchall()
+        por_disp = agrupar("dispositivo")
+        por_so = agrupar("so")
+        por_nav = agrupar("navegador")
+        por_ciudad = agrupar("ciudad", "LIMIT 10")
+        por_pais = agrupar("pais", "LIMIT 10")
+        gps_where = (where + " AND " if where else "WHERE ") + "lat!='' AND lat IS NOT NULL"
+        puntos = c.execute(f"SELECT lat, lon FROM scans {gps_where}", args).fetchall()
+        total = c.execute(f"SELECT COUNT(*) FROM scans {where}", args).fetchone()[0]
+
+    def emp(rows):
+        return {"labels": [r[0] for r in rows], "data": [r[1] for r in rows]}
+
+    pts = []
+    for p in puntos:
+        try:
+            pts.append({"lat": float(p[0]), "lon": float(p[1])})
+        except (TypeError, ValueError):
+            pass
+
+    return {
+        "total": total, "con_gps": len(pts),
+        "por_dia": emp(por_dia), "por_disp": emp(por_disp), "por_so": emp(por_so),
+        "por_nav": emp(por_nav), "por_ciudad": emp(por_ciudad), "por_pais": emp(por_pais),
+        "puntos": pts,
+    }
+
+
 @app.route("/export.csv")
 @login_required
 def export_csv():
+    where, args = filtro_scans()
     with db() as c:
-        rows = c.execute("""SELECT s.*, c.nombre as campana FROM scans s
+        rows = c.execute(f"""SELECT s.*, c.nombre as campana, c.cliente FROM scans s
                             LEFT JOIN campaigns c ON c.id=s.campaign_id
-                            ORDER BY s.id DESC""").fetchall()
+                            {where} ORDER BY s.id DESC""", args).fetchall()
     out = io.StringIO()
     if rows:
         w = csv.DictWriter(out, fieldnames=rows[0].keys())
@@ -466,57 +579,154 @@ def export_csv():
 @app.route("/api/stats")
 @login_required
 def api_stats():
-    """Datos agregados para el panel. Filtro opcional por campana: ?c=<id>."""
-    cfiltro = request.args.get("c", "")
-    where = "WHERE campaign_id=?" if cfiltro else ""
-    args = (cfiltro,) if cfiltro else ()
-
-    with db() as c:
-        def agrupar(col, limite=""):
-            sql = (f"SELECT COALESCE(NULLIF({col},''),'(desconocido)') k, COUNT(*) n "
-                   f"FROM scans {where} GROUP BY k ORDER BY n DESC {limite}")
-            return c.execute(sql, args).fetchall()
-
-        por_dia = c.execute(
-            f"SELECT substr(ts,1,10) d, COUNT(*) n FROM scans {where} "
-            f"GROUP BY d ORDER BY d", args).fetchall()
-        por_disp = agrupar("dispositivo")
-        por_so = agrupar("so")
-        por_nav = agrupar("navegador")
-        por_ciudad = agrupar("ciudad", "LIMIT 10")
-        por_pais = agrupar("pais", "LIMIT 10")
-
-        gps_where = (where + " AND " if where else "WHERE ") + "lat!='' AND lat IS NOT NULL"
-        puntos = c.execute(
-            f"SELECT lat, lon FROM scans {gps_where}", args).fetchall()
-        total = c.execute(f"SELECT COUNT(*) FROM scans {where}", args).fetchone()[0]
-        con_gps = len(puntos)
-
-    def empaquetar(rows):
-        return {"labels": [r[0] for r in rows], "data": [r[1] for r in rows]}
-
-    pts = []
-    for p in puntos:
-        try:
-            pts.append({"lat": float(p[0]), "lon": float(p[1])})
-        except (TypeError, ValueError):
-            pass
-
-    return {
-        "total": total, "con_gps": con_gps,
-        "por_dia": empaquetar(por_dia), "por_disp": empaquetar(por_disp),
-        "por_so": empaquetar(por_so), "por_nav": empaquetar(por_nav),
-        "por_ciudad": empaquetar(por_ciudad), "por_pais": empaquetar(por_pais),
-        "puntos": pts,
-    }
+    """Datos agregados para el panel. Filtros: ?c= &cliente= &desde= &hasta="""
+    where, args = filtro_scans()
+    return calcular_stats(where, args)
 
 
 @app.route("/panel")
 @login_required
 def panel():
     with db() as c:
-        camps = c.execute("SELECT id, nombre FROM campaigns ORDER BY creada DESC").fetchall()
-    return render_template_string(PANEL, camps=camps)
+        camps = c.execute(
+            "SELECT id, nombre, cliente FROM campaigns ORDER BY creada DESC").fetchall()
+        clientes = [r[0] for r in c.execute(
+            "SELECT DISTINCT cliente FROM campaigns WHERE cliente!='' ORDER BY cliente")]
+    return render_template_string(PANEL, camps=camps, clientes=clientes)
+
+
+@app.route("/report.pdf")
+@login_required
+def report_pdf():
+    """Genera un PDF del reporte con los filtros actuales, listo para el cliente."""
+    where, args = filtro_scans()
+    s = calcular_stats(where, args)
+
+    # titulo segun filtros
+    cliente = request.args.get("cliente", "").strip()
+    cid = request.args.get("c", "").strip()
+    desde = request.args.get("desde", "").strip()
+    hasta = request.args.get("hasta", "").strip()
+    nombre_camp = ""
+    if cid:
+        with db() as c:
+            row = c.execute("SELECT nombre, cliente FROM campaigns WHERE id=?", (cid,)).fetchone()
+            if row:
+                nombre_camp = row["nombre"]
+                cliente = cliente or (row["cliente"] or "")
+    titulo_obj = cliente or "Todos los clientes"
+    if nombre_camp:
+        titulo_obj += f" · {nombre_camp}"
+    periodo = "Todo el periodo"
+    if desde or hasta:
+        periodo = f"{desde or 'inicio'} a {hasta or 'hoy'}"
+
+    pdf = construir_pdf(s, titulo_obj, periodo)
+    nombre_archivo = "reporte_" + (cliente or "qr").lower().replace(" ", "_") + ".pdf"
+    return send_file(pdf, mimetype="application/pdf", as_attachment=True,
+                     download_name=nombre_archivo)
+
+
+def construir_pdf(s, titulo_obj, periodo):
+    """Arma el PDF del reporte con reportlab (KPIs, grafico por dia y tablas)."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import cm
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table,
+                                    TableStyle)
+    from reportlab.graphics.shapes import Drawing
+    from reportlab.graphics.charts.barcharts import VerticalBarChart
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=1.6 * cm, bottomMargin=1.6 * cm,
+                            leftMargin=1.8 * cm, rightMargin=1.8 * cm,
+                            title="Reporte QR")
+    est = getSampleStyleSheet()
+    azul = colors.HexColor("#2a6df4")
+    h = ParagraphStyle("h", parent=est["Title"], fontSize=18, textColor=azul, spaceAfter=2)
+    sub = ParagraphStyle("sub", parent=est["Normal"], fontSize=10, textColor=colors.grey)
+    sec = ParagraphStyle("sec", parent=est["Heading2"], fontSize=12,
+                         textColor=colors.HexColor("#333333"), spaceBefore=14, spaceAfter=4)
+    el = []
+
+    el.append(Paragraph("Reporte de campaña QR", h))
+    el.append(Paragraph(titulo_obj, ParagraphStyle(
+        "o", parent=est["Normal"], fontSize=12, spaceAfter=2)))
+    el.append(Paragraph(f"Periodo: {periodo} · Generado: "
+                        f"{datetime.now().strftime('%Y-%m-%d %H:%M')}", sub))
+    el.append(Spacer(1, 10))
+
+    # KPIs
+    ciudades = len([x for x in s["por_ciudad"]["labels"] if x != "(desconocido)"])
+    kpis = [["Escaneos totales", "Con GPS", "Ciudades", "Días activos"],
+            [str(s["total"]), str(s["con_gps"]), str(ciudades),
+             str(len(s["por_dia"]["labels"]))]]
+    t = Table(kpis, colWidths=[4.2 * cm] * 4)
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), azul),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTSIZE", (0, 1), (-1, 1), 18),
+        ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 1), (-1, 1), 8), ("BOTTOMPADDING", (0, 1), (-1, 1), 8),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.white),
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#dddddd")),
+    ]))
+    el.append(t)
+
+    # grafico escaneos por dia
+    dd = s["por_dia"]
+    if dd["data"]:
+        el.append(Paragraph("Escaneos por día", sec))
+        d = Drawing(440, 170)
+        bc = VerticalBarChart()
+        bc.x, bc.y, bc.width, bc.height = 20, 15, 400, 135
+        bc.data = [dd["data"]]
+        bc.categoryAxis.categoryNames = [x[5:] for x in dd["labels"]]  # MM-DD
+        bc.categoryAxis.labels.fontSize = 7
+        bc.valueAxis.valueMin = 0
+        bc.bars[0].fillColor = azul
+        d.add(bc)
+        el.append(d)
+
+    # tablas de desglose
+    def tabla(titulo, datos, total):
+        if not datos["labels"]:
+            return
+        el.append(Paragraph(titulo, sec))
+        filas = [["", "Escaneos", "%"]]
+        for k, n in zip(datos["labels"], datos["data"]):
+            pct = f"{(n * 100 / total):.0f}%" if total else "0%"
+            filas.append([str(k), str(n), pct])
+        tb = Table(filas, colWidths=[9 * cm, 3 * cm, 2 * cm])
+        tb.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f0f3fa")),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 9),
+            ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#dddddd")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#fafafa")]),
+        ]))
+        el.append(tb)
+
+    tot = s["total"]
+    tabla("Dispositivo", s["por_disp"], tot)
+    tabla("Sistema operativo", s["por_so"], tot)
+    tabla("Navegador", s["por_nav"], tot)
+    tabla("Top ciudades", s["por_ciudad"], tot)
+    tabla("Top países", s["por_pais"], tot)
+
+    el.append(Spacer(1, 16))
+    el.append(Paragraph(
+        "Reporte generado automáticamente por QR Tracker. Los datos de ubicación "
+        "aproximada provienen de la IP; la ubicación precisa (GPS) solo se registra "
+        "con el consentimiento del usuario.", sub))
+
+    doc.build(el)
+    buf.seek(0)
+    return buf
 
 
 # Inicializa la base de datos tambien cuando lo arranca un servidor de

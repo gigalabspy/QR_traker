@@ -4,3 +4,4 @@ pillow
 requests
 gunicorn
 waitress
+reportlab
