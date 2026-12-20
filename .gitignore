@@ -1,0 +1,7 @@
+# Base de datos local (los escaneos no van al repo)
+*.db
+qr_tracker.db
+# Entorno virtual
+venv/
+__pycache__/
+*.pyc

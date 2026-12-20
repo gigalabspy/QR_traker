@@ -1,0 +1,17 @@
+# Despliegue en Render (https://render.com) con disco persistente para no perder
+# los escaneos en cada actualizacion. El disco requiere plan de pago (~USD 7/mes).
+# Para una prueba gratis, borra la seccion "disk" y la variable QR_DB.
+services:
+  - type: web
+    name: qr-tracker
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn qr_tracker:app --bind 0.0.0.0:$PORT --workers 2
+    disk:
+      name: datos
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: QR_DB
+        value: /var/data/qr_tracker.db
